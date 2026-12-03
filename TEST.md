@@ -32,7 +32,21 @@ work counters (search nodes, probes); the program never reads the clock.
 
 ## Timing
 
-Full 10-instance practice run: ~33 s wall on a shared 1.5-vCPU VM
-(node v24), against the 60 s sandbox budget for the whole set. The small
-and medium instances finish in well under a second each; the remaining
-time is the capped search on the large instances.
+Full 10-instance practice run: **~3.1 s wall** on a shared 1.5-vCPU VM
+(node v24), against the 60 s sandbox budget for the whole set — 5% of
+budget (official scorer, grade-local --worktree, 2026-12-03). The small
+and medium instances finish in well under a second each; the four
+60–70 puzzles are capped by the hopelessness gate + shared node wallet
+(see main.ts) instead of burning their full search wallet.
+
+Timeout fix (2026-12-03): the first submission was rejected in dev
+grading — `run_completes` fail, "ended timeout" — at ~28 s locally
+(27.5 s per official execution), too close to the 60 s sandbox budget
+on a 1-CPU sandbox. Diagnosis (per-instance profile): probing is cheap
+(≤0.3 s) and DFS on the four 60–70 puzzles burned its whole wallet
+(2,200 nodes, 3–6 s each) while reducing unknowns only from ~4,400 to
+~3,500 — thrashing, never near a solution. Fix: large-puzzle probe
+allowance 200 → 40, a hopelessness gate trims the DFS wallet when
+probing left ≥75% of cells unknown (medium 600 / large 150 nodes), and
+a shared whole-run wallet caps all DFS at 3,500 nodes. Same 5 puzzles
+solved, same 500,000 practice score, 9× faster.

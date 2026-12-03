@@ -15,6 +15,13 @@
 //    side first.
 // After probing, a restart portfolio of DFS attempts with different
 // deterministic orderings shares one node wallet.
+// Timeout guard (2026-12-03): the first submission timed out in dev
+// grading — four hard 60-70 puzzles each burned its full wallet for
+// ~20 s locally. Two caps now bound total work: a hopelessness gate
+// trims the wallet when probing barely dented a grid (>= 75% unknown),
+// and a shared whole-run node wallet (GLOBAL_NODES) caps DFS across all
+// 10 instances. A trimmed puzzle still returns its best grid, so every
+// instance stays answered in format.
 // Every budget is a work counter (search nodes, probes); the program never
 // reads the clock, so two executions write identical bytes.
 
@@ -25,6 +32,14 @@ const UNKNOWN = 0;
 const FILLED = 1;
 const EMPTY = 2;
 const COUNT_CAP = 1e12;
+
+// Shared DFS node wallet for the whole 10-instance run. Per-puzzle budgets
+// alone cannot bound total wall time: four hard 60-70 puzzles each burning
+// its full wallet cost ~20 s locally and timed out the dev run (60 s wall
+// on a 1-CPU sandbox). This wallet caps total DFS work no matter how hard
+// the drawn set is. It is a work counter, never the clock, so two runs
+// stay byte-identical.
+const GLOBAL_NODES = { remaining: 3500 };
 
 interface LineInfo {
   len: number;
@@ -126,7 +141,12 @@ class Puzzle {
     this.touchedList = new Int32Array(this.nLines);
     const area = W * H;
     this.nodeBudget = area <= 900 ? 1500 : area <= 2500 ? 3500 : 2200;
-    this.probeBudget = area <= 900 ? 160 : area <= 2500 ? 280 : 200;
+    // Probing a 60-70 puzzle fixes ~2 cells in 200 probes: it is nearly
+    // useless there (the fixed cells come from propagation, not probes),
+    // so large puzzles get a small probe allowance. Medium puzzles keep
+    // the full allowance: probing is what makes e.g. a 49x40 puzzle
+    // solvable at all.
+    this.probeBudget = area <= 900 ? 160 : area <= 2500 ? 280 : 40;
   }
 
   // Exact line deduction. Returns -1 on contradiction, else the number of
@@ -427,6 +447,15 @@ class Puzzle {
     return false;
   }
 
+  // Charge one DFS node against both the per-puzzle budget and the shared
+  // whole-run wallet. Returns false when either is exhausted.
+  takeNode(): boolean {
+    if (this.nodes >= this.nodeBudget || GLOBAL_NODES.remaining <= 0) return false;
+    this.nodes++;
+    GLOBAL_NODES.remaining--;
+    return true;
+  }
+
   dfs(grid: Int8Array, counts: Float64Array, valid: Uint8Array, attempt: number): boolean {
     const unknown = this.countUnknown(grid);
     if (unknown === 0) {
@@ -437,7 +466,7 @@ class Puzzle {
       this.bestUnknown = unknown;
       this.best = grid.slice();
     }
-    if (this.nodes >= this.nodeBudget) return false;
+    if (this.nodes >= this.nodeBudget || GLOBAL_NODES.remaining <= 0) return false;
     // Pick the line with the fewest completions (> 1).
     let bestLine = -1;
     let bestCount = Infinity;
@@ -485,8 +514,7 @@ class Puzzle {
       if (attempt % 4 === 2) scored.sort((a, b) => a.score - b.score || a.ci - b.ci);
       else scored.sort((a, b) => b.score - a.score || a.ci - b.ci);
       for (const { comp } of scored) {
-        if (this.nodes >= this.nodeBudget) return false;
-        this.nodes++;
+        if (!this.takeNode()) return false;
         const child = grid.slice();
         const seeds: number[] = [bestLine];
         for (let p = 0; p < line.len; p++) {
@@ -527,8 +555,7 @@ class Puzzle {
     if (attempt % 2 === 1) firstVal = firstVal === FILLED ? EMPTY : FILLED;
     const secondVal = firstVal === FILLED ? EMPTY : FILLED;
     for (const val of [firstVal, secondVal]) {
-      if (this.nodes >= this.nodeBudget) return false;
-      this.nodes++;
+      if (!this.takeNode()) return false;
       const child = grid.slice();
       child[idx] = val;
       const touched: number[] = [];
@@ -553,11 +580,22 @@ class Puzzle {
     if (this.countUnknown(grid) === 0) {
       this.solution = grid.slice();
     } else {
+      // Hopelessness gate (the timeout fix): if probing barely dented the
+      // grid (>= 75% of cells still unknown), DFS thrashes — on the
+      // practice set it burns thousands of nodes and only fixes a few
+      // hundred cells, never coming close to a solution. Trim the wallet
+      // to a salvage allowance and keep the best grid seen; the instance
+      // is still answered in format. Puzzles probing actually dented keep
+      // their full wallet, since DFS can finish those.
+      const area = this.W * this.H;
+      if (this.countUnknown(grid) * 4 >= area * 3) {
+        this.nodeBudget = Math.min(this.nodeBudget, area <= 2500 ? 600 : 150);
+      }
       // Restart portfolio: several DFS attempts with different deterministic
       // orderings share one node wallet (heavy-tailed runtimes mean a fresh
       // ordering often succeeds where the previous one thrashed).
       let attempt = 0;
-      while (this.nodes < this.nodeBudget && attempt <= 40) {
+      while (this.nodes < this.nodeBudget && GLOBAL_NODES.remaining > 0 && attempt <= 40) {
         const counts = new Float64Array(this.nLines);
         const valid = new Uint8Array(this.nLines);
         if (this.dfs(grid, counts, valid, attempt)) break;

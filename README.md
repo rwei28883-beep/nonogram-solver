@@ -30,6 +30,12 @@ Node 22 (`node main.ts`).
   with the fewest exact completions (DP count); lines with few completions
   are branched on whole completions at once, otherwise the search branches
   on the most balanced cell of that line.
+- **Timeout guard**: a hopelessness gate trims the DFS wallet when probing
+  barely dented a grid (≥75% of cells still unknown), and a shared
+  whole-run wallet caps all DFS at 3,500 nodes — the first submission
+  timed out in dev grading because four hard 60–70 puzzles each burned
+  its full wallet. A trimmed puzzle still returns its best grid, so
+  every instance stays answered in format.
 
 Every budget is a work counter (search nodes, probes); the program never
 reads the clock or any other varying source, so two executions of the same
